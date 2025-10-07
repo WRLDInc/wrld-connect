@@ -1,0 +1,77 @@
+version: "3.8"
+
+services:
+  init-credentials:
+    image: alpine:3.20
+    command: >
+      sh -c "mkdir -p /home/opuser/.op && 
+             umask 077 && 
+             echo \"$$OP_CREDENTIALS_JSON\" > /home/opuser/.op/1password-credentials.json &&
+             chmod 600 /home/opuser/.op/1password-credentials.json"
+    environment:
+      - OP_CREDENTIALS_JSON
+    volumes:
+      - op_data:/home/opuser/.op
+    restart: "no"
+    labels:
+      - coolify.managed=true
+
+  connect-sync:
+    image: 1password/connect-sync:latest
+    environment:
+      - OP_BUS_PORT=11221
+      - OP_BUS_PEERS=localhost:11220
+    volumes:
+      - op_data:/home/opuser/.op
+    depends_on:
+      init-credentials:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "[ -f /home/opuser/.op/1password-credentials.json ] || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    restart: unless-stopped
+    labels:
+      - coolify.managed=true
+
+  connect-api:
+    image: 1password/connect-api:latest
+    environment:
+      - OP_HTTP_PORT=8080
+      - OP_BUS_PORT=11220
+      - OP_BUS_PEERS=localhost:11221
+    volumes:
+      - op_data:/home/opuser/.op
+    depends_on:
+      connect-sync:
+        condition: service_healthy
+      init-credentials:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+    labels:
+      - coolify.managed=true
+      - traefik.enable=true
+      - traefik.http.routers.wrld-connect.rule=Host(`1pass.wrld.one`)
+      - traefik.http.routers.wrld-connect.entrypoints=websecure
+      - traefik.http.routers.wrld-connect.tls.certresolver=letsencrypt
+      - traefik.http.services.wrld-connect.loadbalancer.server.port=8080
+    networks:
+      - default
+      - coolify
+
+volumes:
+  op_data:
+    name: wrld_connect_op_data
+
+networks:
+  coolify:
+    external: true
+    name: coolify
